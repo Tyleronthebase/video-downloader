@@ -1,8 +1,13 @@
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, HttpUrl
+from typing import Optional
 import yt_dlp
 import logging
+import tempfile
+import os
+from pathlib import Path
 
 # 配置日志
 logging.basicConfig(level=logging.INFO)
@@ -33,8 +38,8 @@ class VideoInfoRequest(BaseModel):
 
 class VideoInfoResponse(BaseModel):
     success: bool
-    data: dict | None = None
-    error: str | None = None
+    data: Optional[dict] = None
+    error: Optional[str] = None
 
 
 @app.get("/")
@@ -154,6 +159,90 @@ def get_supported_platforms():
         "total": "1000+",
         "note": "支持大多数主流视频网站"
     }
+
+
+class VideoDownloadRequest(BaseModel):
+    url: HttpUrl
+    format_id: Optional[str] = None
+
+
+@app.post("/api/video/download")
+async def download_video(request: VideoDownloadRequest):
+    """
+    下载视频
+    
+    支持流式下载，直接返回视频文件
+    """
+    try:
+        url_str = str(request.url)
+        format_id = request.format_id or 'best'
+        
+        logger.info(f"开始下载视频: {url_str}, 格式: {format_id}")
+        
+        # 创建临时目录
+        temp_dir = tempfile.mkdtemp()
+        output_template = os.path.join(temp_dir, '%(title)s.%(ext)s')
+        
+        ydl_opts = {
+            'format': format_id,
+            'outtmpl': output_template,
+            'quiet': True,
+            'no_warnings': True,
+        }
+        
+        # 下载视频
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            info = ydl.extract_info(url_str, download=True)
+            
+            if not info:
+                raise HTTPException(status_code=400, detail="无法下载视频")
+            
+            # 获取下载的文件路径
+            filename = ydl.prepare_filename(info)
+            
+            if not os.path.exists(filename):
+                raise HTTPException(status_code=500, detail="视频下载失败")
+            
+            # 获取文件信息
+            file_size = os.path.getsize(filename)
+            file_ext = Path(filename).suffix[1:]  # 去掉点号
+            safe_title = info.get('title', 'video').replace('/', '_').replace('\\', '_')
+            
+            logger.info(f"视频下载完成: {filename}, 大小: {file_size} bytes")
+            
+            # 定义文件流生成器
+            def iterfile():
+                try:
+                    with open(filename, mode="rb") as file:
+                        chunk_size = 1024 * 1024  # 1MB chunks
+                        while chunk := file.read(chunk_size):
+                            yield chunk
+                finally:
+                    # 清理临时文件
+                    try:
+                        if os.path.exists(filename):
+                            os.remove(filename)
+                        if os.path.exists(temp_dir):
+                            os.rmdir(temp_dir)
+                    except Exception as e:
+                        logger.error(f"清理临时文件失败: {e}")
+            
+            # 返回流式响应
+            return StreamingResponse(
+                iterfile(),
+                media_type=f"video/{file_ext}",
+                headers={
+                    "Content-Disposition": f'attachment; filename="{safe_title}.{file_ext}"',
+                    "Content-Length": str(file_size),
+                }
+            )
+            
+    except yt_dlp.utils.DownloadError as e:
+        logger.error(f"yt-dlp下载错误: {str(e)}")
+        raise HTTPException(status_code=400, detail=f"下载失败: {str(e)}")
+    except Exception as e:
+        logger.error(f"下载视频失败: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"下载失败: {str(e)}")
 
 
 if __name__ == "__main__":

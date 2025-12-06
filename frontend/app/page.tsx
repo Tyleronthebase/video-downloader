@@ -92,9 +92,56 @@ export default function Home() {
     }
   };
 
-  const handleDownload = (formatId: string) => {
-    alert(`下载功能开发中... Format ID: ${formatId}`);
-    // TODO: 实现下载功能
+  const handleDownload = async (formatId: string) => {
+    try {
+      setLoading(true);
+      
+      // 构建下载URL
+      const downloadUrl = `${API_BASE_URL}/api/video/download`;
+      
+      // 发起下载请求
+      const response = await axios.post(
+        downloadUrl,
+        {
+          url: url.trim(),
+          format_id: formatId
+        },
+        {
+          responseType: 'blob', // 重要：接收二进制数据
+        }
+      );
+
+      // 创建下载链接
+      const blob = new Blob([response.data]);
+      const downloadLink = document.createElement('a');
+      const objectUrl = window.URL.createObjectURL(blob);
+      
+      // 从响应头获取文件名
+      const contentDisposition = response.headers['content-disposition'];
+      let filename = 'video.mp4';
+      if (contentDisposition) {
+        const matches = /filename="(.+)"/.exec(contentDisposition);
+        if (matches && matches[1]) {
+          filename = matches[1];
+        }
+      }
+      
+      downloadLink.href = objectUrl;
+      downloadLink.download = filename;
+      document.body.appendChild(downloadLink);
+      downloadLink.click();
+      
+      // 清理
+      document.body.removeChild(downloadLink);
+      window.URL.revokeObjectURL(objectUrl);
+      
+      alert('下载已开始！请查看浏览器下载列表。');
+    } catch (err: any) {
+      console.error('Download error:', err);
+      alert(err.response?.data?.detail || '下载失败，请重试');
+    } finally {
+      setLoading(false);
+    }
   };
 
   return (
@@ -223,9 +270,10 @@ export default function Home() {
                       
                       <button
                         onClick={() => handleDownload(format.format_id)}
-                        className="px-4 py-2 bg-blue-500 text-white rounded-lg hover:bg-blue-600 transition-colors text-sm font-medium"
+                        disabled={loading}
+                        className="px-4 py-2 bg-blue-500 text-white rounded-lg hover:bg-blue-600 disabled:opacity-50 disabled:cursor-not-allowed transition-colors text-sm font-medium"
                       >
-                        下载
+                        {loading ? '下载中...' : '下载'}
                       </button>
                     </div>
                   ))}
